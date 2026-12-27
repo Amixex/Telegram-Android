@@ -1,0 +1,74 @@
+name: Ogonek APK
+on: workflow_dispatch
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Android SDK, NDK, CMake
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Keys, package name, arm64 only
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+
+          api_id = os.environ.get("API_ID", "").strip()
+          api_hash = os.environ.get("API_HASH", "").strip()
+          if not api_id.isdigit() or not re.fullmatch(r"[0-9a-f]{32}", api_hash):
+              raise SystemExit("Check the API_ID and API_HASH secrets")
+
+          def patch(path, old, new):
+              p = pathlib.Path(path)
+              text, n = re.subn(old, new, p.read_text(), flags=re.M)
+              if n == 0:
+                  raise SystemExit(f"Nothing to patch in {path}: {old}")
+              p.write_text(text)
+
+          bv = "TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
+          patch(bv, r"APP_ID = \d+;", f"APP_ID = {api_id};")
+          patch(bv, r'APP_HASH = "[0-9a-f]+";', f'APP_HASH = "{api_hash}";')
+          patch(bv, r"SUPPORTS_PASSKEYS = true", "SUPPORTS_PASSKEYS = false")
+          patch(bv, r"SUPPORTS_FPNV = true", "SUPPORTS_FPNV = false")
+
+          # Own package, so it installs next to the official Telegram
+          patch("gradle.properties", r"^APP_PACKAGE=.*$", "APP_PACKAGE=ru.ogonek.messenger")
+          for f in pathlib.Path(".").glob("TMessagesProj*/google-services.json"):
+              patch(f, r'"org\.telegram\.messenger(?=[."])', '"ru.ogonek.messenger')
+
+          patch("TMessagesProj_App/build.gradle",
+                r'abiFilters "armeabi-v7a".*$', 'abiFilters "arm64-v8a"')
+          patch("TMessagesProj/build.gradle",
+                r"^(\s*)minSdk 23$", r'\1minSdk 23\n\1ndk { abiFilters "arm64-v8a" }')
+          PY
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build
+        run: bash ./gradlew :TMessagesProj_App:assembleAfatDebug --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ogonek-apk
+          path: TMessagesProj_App/build/outputs/apk/afat/debug/app.apk
+          retention-days: 1
+          if-no-files-found: error
