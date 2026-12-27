@@ -63,6 +63,159 @@ jobs:
                 r"^(\s*)minSdk 23$", r'\1minSdk 23\n\1ndk { abiFilters "arm64-v8a" }')
           PY
 
+      - name: Add services screen
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path)
+              t = p.read_text()
+              if t.count(old) < 1:
+                  raise SystemExit(f"Not found in {path}: {old}")
+              p.write_text(t.replace(old, new, 1))
+
+          src = "TMessagesProj/src/main/"
+          pathlib.Path(src + "java/org/telegram/ui/ServicesActivity.java").write_text('''package org.telegram.ui;
+
+          import android.app.Activity;
+          import android.graphics.Color;
+          import android.graphics.Insets;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowInsets;
+          import android.webkit.CookieManager;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class ServicesActivity extends Activity {
+              private final String[] names = {"YouTube", "TikTok", "GPT", "Claude", "DeepSeek"};
+              private final String[] urls = {"https://m.youtube.com", "https://www.tiktok.com",
+                      "https://chatgpt.com", "https://claude.ai", "https://chat.deepseek.com"};
+              private final WebView[] pages = new WebView[5];
+              private final TextView[] buttons = new TextView[5];
+              private FrameLayout content;
+              private int current;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.BLACK);
+                  content = new FrameLayout(this);
+                  root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+                  LinearLayout bar = new LinearLayout(this);
+                  int pad = (int) (14 * getResources().getDisplayMetrics().density);
+                  for (int i = 0; i < names.length; i++) {
+                      final int index = i;
+                      TextView b = new TextView(this);
+                      b.setText(names[i]);
+                      b.setTextSize(12);
+                      b.setGravity(android.view.Gravity.CENTER);
+                      b.setPadding(0, pad, 0, pad);
+                      b.setOnClickListener(v -> open(index));
+                      buttons[i] = b;
+                      bar.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+                  }
+                  root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+                  root.setOnApplyWindowInsetsListener((v, insets) -> {
+                      if (android.os.Build.VERSION.SDK_INT >= 30) {
+                          Insets s = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                          v.setPadding(s.left, s.top, s.right, s.bottom);
+                      } else {
+                          v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                                  insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                      }
+                      return insets;
+                  });
+                  setContentView(root);
+                  open(0);
+              }
+
+              private void open(int index) {
+                  if (pages[current] != null) pages[current].onPause();
+                  current = index;
+                  if (pages[index] == null) {
+                      WebView w = new WebView(this);
+                      w.getSettings().setJavaScriptEnabled(true);
+                      w.getSettings().setDomStorageEnabled(true);
+                      CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+                      w.setWebViewClient(new WebViewClient() {
+                          @Override
+                          public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                              String scheme = request.getUrl().getScheme();
+                              return !"https".equals(scheme) && !"http".equals(scheme);
+                          }
+                      });
+                      w.loadUrl(urls[index]);
+                      pages[index] = w;
+                      content.addView(w, new FrameLayout.LayoutParams(-1, -1));
+                  }
+                  pages[index].onResume();
+                  for (int i = 0; i < pages.length; i++) {
+                      if (pages[i] != null) pages[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+                      buttons[i].setTextColor(i == index ? 0xff7b97f7 : 0xff8b8b8f);
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (pages[current] != null && pages[current].canGoBack()) pages[current].goBack();
+                  else super.onBackPressed();
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  if (pages[current] != null) pages[current].onPause();
+                  CookieManager.getInstance().flush();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (pages[current] != null) pages[current].onResume();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  for (WebView w : pages) {
+                      if (w != null) {
+                          content.removeView(w);
+                          w.destroy();
+                      }
+                  }
+                  super.onDestroy();
+              }
+          }
+          ''')
+
+          sub(src + "AndroidManifest.xml", '<activity\n            android:name="org.telegram.ui.LaunchActivity"',
+              '<activity\n            android:name="org.telegram.ui.ServicesActivity"\n'
+              '            android:exported="false"\n'
+              '            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"\n'
+              '            android:windowSoftInputMode="adjustResize"\n'
+              '            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />\n\n'
+              '        <activity\n            android:name="org.telegram.ui.LaunchActivity"')
+
+          tabs = src + "java/org/telegram/ui/MainTabsActivity.java"
+          sub(tabs, "dp(328 + DialogsActivity.MAIN_TABS_MARGIN * 2)", "dp(400 + DialogsActivity.MAIN_TABS_MARGIN * 2)")
+          sub(tabs, "        checkUi_optionalTabsVisible(false);\n\n        selectTab(",
+          '''        final GlassTabView services = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.LINK, R.string.MainTabsChats);
+                  services.setText("Сервисы");
+                  services.setOnClickListener(v -> context.startActivity(new android.content.Intent(context, ServicesActivity.class)));
+                  tabsView.addTabToIgnoreClick(services);
+                  tabsView.addView(services);
+                  tabsView.setViewVisible(services, true, false);
+                  checkUi_optionalTabsVisible(false);
+
+                  selectTab(''')
+          PY
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build
