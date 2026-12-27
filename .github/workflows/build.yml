@@ -75,120 +75,284 @@ jobs:
               p.write_text(t.replace(old, new, 1))
 
           src = "TMessagesProj/src/main/"
-          pathlib.Path(src + "java/org/telegram/ui/ServicesActivity.java").write_text('''package org.telegram.ui;
+          pathlib.Path(src + "java/org/telegram/ui/ServicesActivity.java").write_text(r'''package org.telegram.ui;
 
           import android.app.Activity;
-          import android.graphics.Color;
-          import android.graphics.Insets;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.drawable.GradientDrawable;
           import android.os.Bundle;
+          import android.text.Html;
+          import android.view.Gravity;
           import android.view.View;
-          import android.view.WindowInsets;
-          import android.webkit.CookieManager;
-          import android.webkit.WebResourceRequest;
+          import android.view.inputmethod.EditorInfo;
           import android.webkit.WebView;
-          import android.webkit.WebViewClient;
-          import android.widget.FrameLayout;
+          import android.widget.EditText;
+          import android.widget.HorizontalScrollView;
+          import android.widget.ImageView;
           import android.widget.LinearLayout;
+          import android.widget.ScrollView;
           import android.widget.TextView;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.net.URLEncoder;
+          import java.util.Locale;
+          import java.util.Scanner;
 
           public class ServicesActivity extends Activity {
-              private final String[] names = {"YouTube", "TikTok", "GPT", "Claude", "DeepSeek"};
-              private final String[] urls = {"https://m.youtube.com", "https://www.tiktok.com",
-                      "https://chatgpt.com", "https://claude.ai", "https://chat.deepseek.com"};
-              private final WebView[] pages = new WebView[5];
-              private final TextView[] buttons = new TextView[5];
-              private FrameLayout content;
-              private int current;
+              private static final String[] CHIPS = {"Все", "Техника", "Спорт", "Музыка", "Игры"};
+              private static final String[] CATEGORIES = {"", "28", "17", "10", "20"};
+              private static final String API = "https://www.googleapis.com/youtube/v3/";
+              private final TextView[] chips = new TextView[CHIPS.length];
+              private SharedPreferences prefs;
+              private LinearLayout player;
+              private LinearLayout list;
+              private ScrollView scroll;
+              private WebView web;
+              private int request;
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              private TextView label(String text, int size, int color) {
+                  TextView t = new TextView(this);
+                  t.setText(text);
+                  t.setTextSize(size);
+                  t.setTextColor(color);
+                  t.setPadding(dp(12), dp(6), dp(12), dp(6));
+                  return t;
+              }
+
+              private TextView pill(String text, View.OnClickListener click) {
+                  TextView t = label(text, 14, 0xffffffff);
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(0xff1c1c1e);
+                  bg.setCornerRadius(dp(18));
+                  t.setBackground(bg);
+                  t.setOnClickListener(click);
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+                  p.setMargins(dp(4), dp(4), dp(4), dp(4));
+                  t.setLayoutParams(p);
+                  return t;
+              }
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
+                  prefs = getSharedPreferences("ogonek_yt", MODE_PRIVATE);
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(Color.BLACK);
-                  content = new FrameLayout(this);
-                  root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
-                  LinearLayout bar = new LinearLayout(this);
-                  int pad = (int) (14 * getResources().getDisplayMetrics().density);
+                  root.setBackgroundColor(0xff000000);
+                  root.setFitsSystemWindows(true);
+
+                  player = new LinearLayout(this);
+                  player.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(player);
+
+                  EditText search = new EditText(this);
+                  search.setHint("🔍  Поиск видео");
+                  search.setSingleLine(true);
+                  search.setTextColor(0xffffffff);
+                  search.setHintTextColor(0xff8b8b8f);
+                  search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+                  search.setOnEditorActionListener((v, action, event) -> {
+                      String q = search.getText().toString().trim();
+                      if (!q.isEmpty()) {
+                          select(-1);
+                          try {
+                              load("search?part=snippet&type=video&videoEmbeddable=true&maxResults=15&q=" + URLEncoder.encode(q, "UTF-8"));
+                          } catch (Exception ignore) {
+                          }
+                      }
+                      return true;
+                  });
+                  root.addView(search);
+
+                  LinearLayout row = new LinearLayout(this);
+                  for (int i = 0; i < CHIPS.length; i++) {
+                      final int index = i;
+                      chips[i] = pill(CHIPS[i], v -> popular(index));
+                      row.addView(chips[i]);
+                  }
+                  row.addView(pill("Ключ", v -> askKey()));
+                  HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+                  chipScroll.addView(row);
+                  root.addView(chipScroll);
+
+                  list = new LinearLayout(this);
+                  list.setOrientation(LinearLayout.VERTICAL);
+                  scroll = new ScrollView(this);
+                  scroll.addView(list);
+                  root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+                  LinearLayout nav = new LinearLayout(this);
+                  String[] names = {"YouTube", "GPT", "Claude", "DeepSeek"};
                   for (int i = 0; i < names.length; i++) {
                       final int index = i;
-                      TextView b = new TextView(this);
-                      b.setText(names[i]);
-                      b.setTextSize(12);
-                      b.setGravity(android.view.Gravity.CENTER);
-                      b.setPadding(0, pad, 0, pad);
-                      b.setOnClickListener(v -> open(index));
-                      buttons[i] = b;
-                      bar.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
-                  }
-                  root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
-                  root.setOnApplyWindowInsetsListener((v, insets) -> {
-                      if (android.os.Build.VERSION.SDK_INT >= 30) {
-                          Insets s = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-                          v.setPadding(s.left, s.top, s.right, s.bottom);
-                      } else {
-                          v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                                  insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
-                      }
-                      return insets;
-                  });
-                  setContentView(root);
-                  open(0);
-              }
-
-              private void open(int index) {
-                  if (pages[current] != null) pages[current].onPause();
-                  current = index;
-                  if (pages[index] == null) {
-                      WebView w = new WebView(this);
-                      w.getSettings().setJavaScriptEnabled(true);
-                      w.getSettings().setDomStorageEnabled(true);
-                      CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
-                      w.setWebViewClient(new WebViewClient() {
-                          @Override
-                          public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                              String scheme = request.getUrl().getScheme();
-                              return !"https".equals(scheme) && !"http".equals(scheme);
-                          }
+                      TextView t = label(names[i], 13, i == 0 ? 0xff7b97f7 : 0xff8b8b8f);
+                      t.setGravity(Gravity.CENTER);
+                      t.setPadding(0, dp(14), 0, dp(14));
+                      t.setOnClickListener(v -> {
+                          if (index > 0) startActivity(new Intent(this, AiChatActivity.class).putExtra("ai", index - 1));
                       });
-                      w.loadUrl(urls[index]);
-                      pages[index] = w;
-                      content.addView(w, new FrameLayout.LayoutParams(-1, -1));
+                      nav.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
                   }
-                  pages[index].onResume();
-                  for (int i = 0; i < pages.length; i++) {
-                      if (pages[i] != null) pages[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
-                      buttons[i].setTextColor(i == index ? 0xff7b97f7 : 0xff8b8b8f);
+                  root.addView(nav);
+                  setContentView(root);
+
+                  if (prefs.getString("key", "").isEmpty()) askKey();
+                  else popular(0);
+              }
+
+              private void select(int index) {
+                  for (int i = 0; i < chips.length; i++) chips[i].setTextColor(i == index ? 0xff7b97f7 : 0xffffffff);
+              }
+
+              private void popular(int index) {
+                  select(index);
+                  String path = "videos?part=snippet&chart=mostPopular&maxResults=15";
+                  String region = Locale.getDefault().getCountry();
+                  if (region.length() == 2) path += "&regionCode=" + region;
+                  if (index > 0) path += "&videoCategoryId=" + CATEGORIES[index];
+                  load(path);
+              }
+
+              private void askKey() {
+                  EditText key = new EditText(this);
+                  key.setHint("Ключ YouTube Data API v3");
+                  key.setText(prefs.getString("key", ""));
+                  new AlertDialog.Builder(this).setTitle("YouTube").setView(key)
+                          .setPositiveButton("Сохранить", (d, w) -> {
+                              prefs.edit().putString("key", key.getText().toString().trim()).apply();
+                              popular(0);
+                          })
+                          .setNegativeButton("Отмена", null).show();
+              }
+
+              private void load(String path) {
+                  String key = prefs.getString("key", "");
+                  if (key.isEmpty()) {
+                      askKey();
+                      return;
+                  }
+                  final int id = ++request;
+                  list.removeAllViews();
+                  list.addView(label("Загрузка…", 14, 0xff8b8b8f));
+                  new Thread(() -> {
+                      JSONArray items = null;
+                      String error = null;
+                      try {
+                          HttpURLConnection c = (HttpURLConnection) new URL(API + path).openConnection();
+                          c.setRequestProperty("x-goog-api-key", key);
+                          c.setConnectTimeout(20000);
+                          c.setReadTimeout(30000);
+                          int code = c.getResponseCode();
+                          InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+                          Scanner s = new Scanner(in, "UTF-8").useDelimiter("\\A");
+                          String raw = s.hasNext() ? s.next() : "";
+                          s.close();
+                          if (code >= 400) error = "Ошибка " + code + ": " + new JSONObject(raw).getJSONObject("error").optString("message");
+                          else items = new JSONObject(raw).getJSONArray("items");
+                      } catch (Exception e) {
+                          error = "Не удалось загрузить: " + e.getMessage();
+                      }
+                      JSONArray found = items;
+                      String err = error;
+                      runOnUiThread(() -> {
+                          if (id != request || isDestroyed()) return;
+                          list.removeAllViews();
+                          scroll.scrollTo(0, 0);
+                          if (err != null) list.addView(label(err, 14, 0xffff8a3d));
+                          else if (found.length() == 0) list.addView(label("Ничего не найдено", 14, 0xff8b8b8f));
+                          else for (int i = 0; i < found.length(); i++) card(found.optJSONObject(i));
+                      });
+                  }).start();
+              }
+
+              private void card(JSONObject item) {
+                  try {
+                      JSONObject snippet = item.getJSONObject("snippet");
+                      Object raw = item.get("id");
+                      String video = raw instanceof JSONObject ? ((JSONObject) raw).getString("videoId") : raw.toString();
+                      String title = Html.fromHtml(snippet.getString("title")).toString();
+                      String thumb = snippet.getJSONObject("thumbnails").getJSONObject("medium").getString("url");
+                      ImageView image = new ImageView(this);
+                      image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                      image.setBackgroundColor(0xff1c1c1e);
+                      int height = getResources().getDisplayMetrics().widthPixels * 9 / 16;
+                      list.addView(image, new LinearLayout.LayoutParams(-1, height));
+                      TextView name = label(title, 16, 0xffffffff);
+                      TextView channel = label(snippet.optString("channelTitle"), 13, 0xff8b8b8f);
+                      list.addView(name);
+                      list.addView(channel);
+                      View.OnClickListener open = v -> play(video, title);
+                      image.setOnClickListener(open);
+                      name.setOnClickListener(open);
+                      new Thread(() -> {
+                          try (InputStream in = new URL(thumb).openStream()) {
+                              Bitmap bitmap = BitmapFactory.decodeStream(in);
+                              runOnUiThread(() -> image.setImageBitmap(bitmap));
+                          } catch (Exception ignore) {
+                          }
+                      }).start();
+                  } catch (Exception ignore) {
                   }
               }
 
-              @Override
-              public void onBackPressed() {
-                  if (pages[current] != null && pages[current].canGoBack()) pages[current].goBack();
-                  else super.onBackPressed();
+              private void play(String video, String title) {
+                  close();
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  String origin = "https://" + getPackageName();
+                  String html = "<body style='margin:0;background:#000'><iframe width='100%' height='100%' frameborder='0'"
+                          + " referrerpolicy='strict-origin-when-cross-origin' allow='autoplay; encrypted-media'"
+                          + " src='https://www.youtube.com/embed/" + video + "?autoplay=1&playsinline=1&fs=0'></iframe></body>";
+                  web.loadDataWithBaseURL(origin, html, "text/html", "UTF-8", null);
+                  player.addView(web, new LinearLayout.LayoutParams(-1, getResources().getDisplayMetrics().widthPixels * 9 / 16));
+                  player.addView(label(title, 14, 0xffffffff));
+                  LinearLayout actions = new LinearLayout(this);
+                  actions.addView(pill("↗ В чат", v -> startActivity(new Intent(this, LaunchActivity.class)
+                          .setAction(Intent.ACTION_SEND).setType("text/plain")
+                          .putExtra(Intent.EXTRA_TEXT, "https://youtu.be/" + video))));
+                  actions.addView(pill("✕ Закрыть", v -> close()));
+                  player.addView(actions);
+              }
+
+              private void close() {
+                  player.removeAllViews();
+                  if (web != null) web.destroy();
+                  web = null;
               }
 
               @Override
               protected void onPause() {
                   super.onPause();
-                  if (pages[current] != null) pages[current].onPause();
-                  CookieManager.getInstance().flush();
+                  if (web != null) web.onPause();
               }
 
               @Override
               protected void onResume() {
                   super.onResume();
-                  if (pages[current] != null) pages[current].onResume();
+                  if (web != null) web.onResume();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web != null) close();
+                  else super.onBackPressed();
               }
 
               @Override
               protected void onDestroy() {
-                  for (WebView w : pages) {
-                      if (w != null) {
-                          content.removeView(w);
-                          w.destroy();
-                      }
-                  }
+                  close();
                   super.onDestroy();
               }
           }
@@ -214,6 +378,98 @@ jobs:
                   checkUi_optionalTabsVisible(false);
 
                   selectTab(''')
+          pathlib.Path(src + "java/org/telegram/ui/AiChatActivity.java").write_text(r'''package org.telegram.ui;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.webkit.CookieManager;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class AiChatActivity extends Activity {
+              private static final String[] NAMES = {"GPT", "Claude", "DeepSeek"};
+              private static final String[] URLS = {"https://chatgpt.com", "https://claude.ai", "https://chat.deepseek.com"};
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  int ai = getIntent().getIntExtra("ai", 0);
+                  int pad = (int) (14 * getResources().getDisplayMetrics().density);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xff0b0d14);
+                  root.setFitsSystemWindows(true);
+
+                  LinearLayout top = new LinearLayout(this);
+                  TextView back = new TextView(this);
+                  back.setText("‹ Назад");
+                  back.setTextSize(16);
+                  back.setTextColor(0xff7b97f7);
+                  back.setPadding(pad, pad, pad, pad);
+                  back.setOnClickListener(v -> finish());
+                  TextView title = new TextView(this);
+                  title.setText(NAMES[ai]);
+                  title.setTextSize(18);
+                  title.setTextColor(0xffffffff);
+                  title.setGravity(Gravity.CENTER_VERTICAL);
+                  top.addView(back, new LinearLayout.LayoutParams(-2, -2));
+                  top.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
+                  root.addView(top);
+
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          return !"https".equals(request.getUrl().getScheme());
+                      }
+                  });
+                  web.loadUrl(URLS[ai]);
+                  root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+                  setContentView(root);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack();
+                  else super.onBackPressed();
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  web.onPause();
+                  CookieManager.getInstance().flush();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  web.onResume();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  web.destroy();
+                  super.onDestroy();
+              }
+          }
+          ''')
+
+          sub(src + "AndroidManifest.xml", '<activity\n            android:name="org.telegram.ui.ServicesActivity"',
+              '<activity\n            android:name="org.telegram.ui.AiChatActivity"\n'
+              '            android:exported="false"\n'
+              '            android:windowSoftInputMode="adjustResize"\n'
+              '            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"\n'
+              '            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />\n\n'
+              '        <activity\n            android:name="org.telegram.ui.ServicesActivity"')
           PY
 
       - uses: gradle/actions/setup-gradle@v4
