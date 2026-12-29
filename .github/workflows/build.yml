@@ -486,116 +486,137 @@ jobs:
           strings.write_text(text)
           pathlib.Path(src + "java/org/telegram/ui/DustView.java").write_text(r'''package org.telegram.ui;
 
+          import android.app.Activity;
           import android.content.Context;
           import android.graphics.Bitmap;
           import android.graphics.Canvas;
           import android.graphics.Paint;
+          import android.graphics.Rect;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.os.SystemClock;
-          import android.view.MotionEvent;
+          import android.view.PixelCopy;
           import android.view.View;
           import android.view.ViewGroup;
-          import org.telegram.ui.ActionBar.Theme;
+          import org.telegram.messenger.AndroidUtilities;
           import java.util.Random;
 
           public class DustView extends View {
-              private static final int CELL = 10;
+              private static boolean busy;
               private final Paint paint = new Paint();
+              private final int cell, columns, count;
+              private final int[] colors;
+              private final float[] x, y, dx, dy, delay;
               private final int background;
-              private final View page;
-              private final float[][] old;
-              private float[][] fresh;
               private long start;
 
-              private DustView(Context context, View page) {
-                  super(context);
-                  this.page = page;
-                  background = Theme.getColor(Theme.key_windowBackgroundWhite) | 0xff000000;
-                  old = grains(page);
-              }
-
-              // Returns false when the effect cannot run, so the normal animation stays
-              public static boolean play(ViewGroup parent, View page) {
+              // The phone copies the screen on the GPU, so nothing is redrawn on the UI thread
+              public static void play(View page, Runnable change) {
+                  Activity activity = AndroidUtilities.findActivity(page.getContext());
+                  ViewGroup parent = (ViewGroup) page.getParent();
+                  if (busy || Build.VERSION.SDK_INT < 26 || activity == null || page.getWidth() == 0
+                          || android.provider.Settings.Global.getFloat(activity.getContentResolver(),
+                                  android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0) {
+                      change.run();
+                      return;
+                  }
                   try {
-                      if (android.provider.Settings.Global.getFloat(page.getContext().getContentResolver(),
-                              android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0 || page.getWidth() == 0) return false;
-                      DustView dust = new DustView(page.getContext(), page);
-                      parent.addView(dust, parent.indexOfChild(page) + 1, new ViewGroup.LayoutParams(-1, -1));
-                      dust.start = SystemClock.uptimeMillis();
-                      return true;
+                      int cell = Math.max(8, page.getWidth() / 80);
+                      int[] at = new int[2];
+                      page.getLocationInWindow(at);
+                      Rect rect = new Rect(at[0], at[1], at[0] + page.getWidth(), at[1] + page.getHeight());
+                      Bitmap shot = Bitmap.createBitmap(page.getWidth() / cell, page.getHeight() / cell, Bitmap.Config.ARGB_8888);
+                      busy = true;
+                      PixelCopy.request(activity.getWindow(), rect, shot, result -> {
+                          if (result != PixelCopy.SUCCESS) {
+                              busy = false;
+                          } else {
+                              parent.addView(new DustView(page.getContext(), shot, cell),
+                                      parent.indexOfChild(page) + 1, new ViewGroup.LayoutParams(-1, -1));
+                          }
+                          change.run();
+                      }, new Handler(Looper.getMainLooper()));
                   } catch (Throwable e) {
-                      return false;
+                      busy = false;
+                      change.run();
                   }
               }
 
-              private float[][] grains(View v) {
-                  Bitmap b = Bitmap.createBitmap(Math.max(1, v.getWidth() / CELL), Math.max(1, v.getHeight() / CELL), Bitmap.Config.ARGB_8888);
-                  Canvas c = new Canvas(b);
-                  c.drawColor(background);
-                  c.scale(1f / CELL, 1f / CELL);
-                  v.draw(c);
+              private DustView(Context context, Bitmap shot, int cell) {
+                  super(context);
+                  this.cell = cell;
+                  columns = shot.getWidth();
+                  int size = columns * shot.getHeight();
+                  int[] pixels = new int[size];
+                  shot.getPixels(pixels, 0, columns, 0, 0, columns, shot.getHeight());
+                  background = pixels[0] | 0xff000000;
+                  colors = new int[size];
+                  x = new float[size];
+                  y = new float[size];
+                  dx = new float[size];
+                  dy = new float[size];
+                  delay = new float[size];
                   Random r = new Random();
-                  float[][] out = new float[b.getWidth() * b.getHeight()][];
                   int n = 0;
-                  for (int y = 0; y < b.getHeight(); y++) {
-                      for (int x = 0; x < b.getWidth(); x++) {
-                          int color = b.getPixel(x, y);
-                          if (color == background) continue;
-                          out[n++] = new float[]{x * CELL, y * CELL, color, 80 + r.nextFloat() * 300, -40 - r.nextFloat() * 260,
-                                  x * 0.3f / b.getWidth() + r.nextFloat() * 0.15f};
-                      }
+                  for (int i = 0; i < size; i++) {
+                      int c = pixels[i];
+                      int difference = Math.abs((c >> 16 & 255) - (background >> 16 & 255))
+                              + Math.abs((c >> 8 & 255) - (background >> 8 & 255))
+                              + Math.abs((c & 255) - (background & 255));
+                      if (difference < 24) continue;
+                      colors[n] = c;
+                      x[n] = (i % columns) * cell;
+                      y[n] = (i / columns) * cell;
+                      dx[n] = cell * (6 + r.nextFloat() * 24);
+                      dy[n] = -cell * (3 + r.nextFloat() * 20);
+                      delay[n] = 0.3f * (i % columns) / columns + r.nextFloat() * 0.12f;
+                      n++;
                   }
-                  b.recycle();
-                  return java.util.Arrays.copyOf(out, n);
-              }
-
-              private void draw(Canvas canvas, float[] p, float away) {
-                  float size = CELL * (1 - away * 0.7f);
-                  float x = p[0] + p[3] * away, y = p[1] + p[4] * away;
-                  paint.setColor((int) p[2]);
-                  paint.setAlpha((int) (255 * (1 - away)));
-                  canvas.drawRect(x, y, x + size, y + size, paint);
+                  count = n;
+                  shot.recycle();
               }
 
               @Override
               protected void onDraw(Canvas canvas) {
-                  float t = (SystemClock.uptimeMillis() - start) / 1000f;
-                  canvas.drawColor(background);
-                  for (float[] p : old) {
-                      float q = Math.max(0, Math.min(1, (t - p[5]) / 0.6f));
-                      if (q < 1) draw(canvas, p, q * q);
+                  if (start == 0) start = SystemClock.uptimeMillis();
+                  // the first 0.3 s hides the sliding pages underneath
+                  float t = (SystemClock.uptimeMillis() - start) / 1000f - 0.3f;
+                  paint.setColor(background);
+                  paint.setAlpha((int) (255 * Math.max(0, Math.min(1, 1 - t / 0.45f))));
+                  canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
+                  for (int i = 0; i < count; i++) {
+                      float q = Math.max(0, Math.min(1, (t - delay[i]) / 0.55f));
+                      if (q >= 1) continue;
+                      float e = q * q, s = cell * (1 - q * 0.7f);
+                      float px = x[i] + dx[i] * e, py = y[i] + dy[i] * e;
+                      paint.setColor(colors[i]);
+                      paint.setAlpha((int) (255 * (1 - e)));
+                      canvas.drawRect(px, py, px + s, py + s, paint);
                   }
-                  if (fresh == null && t > 0.5f) {
-                      try {
-                          fresh = grains(page);
-                      } catch (Throwable e) {
-                          fresh = new float[0][];
-                      }
-                  }
-                  if (fresh != null) {
-                      for (float[] p : fresh) {
-                          float n = Math.max(0, Math.min(1, (t - 0.55f - p[5]) / 0.6f));
-                          if (n > 0) draw(canvas, p, (1 - n) * (1 - n) * (1 - n));
-                      }
-                  }
-                  if (t < 1.65f) {
+                  if (t < 1f) {
                       postInvalidateOnAnimation();
                   } else {
                       post(() -> {
+                          busy = false;
                           if (getParent() != null) ((ViewGroup) getParent()).removeView(this);
                       });
                   }
               }
 
               @Override
-              public boolean onTouchEvent(MotionEvent event) {
-                  return true;
+              protected void onDetachedFromWindow() {
+                  super.onDetachedFromWindow();
+                  busy = false;
               }
           }
           ''')
 
           sub(tabs, "                selectTab(position, true);\n                viewPager.scrollToPosition(position);",
-              "                DustView.play((android.view.ViewGroup) viewPager.getParent(), viewPager);\n"
-              "                selectTab(position, true);\n                viewPager.scrollToPosition(position);")
+              "                DustView.play(viewPager, () -> {\n"
+              "                    selectTab(position, true);\n"
+              "                    viewPager.scrollToPosition(position);\n"
+              "                });")
 
           pathlib.Path(src + "res/drawable/amizxc_icon.xml").write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="48dp" android:height="48dp" android:viewportWidth="100" android:viewportHeight="100">
@@ -612,6 +633,94 @@ jobs:
                   icons += n
           if icons == 0:
               raise SystemExit("App icon not found")
+          mock = pathlib.Path("amizxc/index.html")
+          if not mock.exists():
+              raise SystemExit("Put your design back into amizxc/index.html")
+          pathlib.Path(src + "assets/amizxc.html").write_text(mock.read_text(encoding="utf-8"), encoding="utf-8")
+
+          pathlib.Path(src + "java/org/telegram/ui/AmizxcActivity.java").write_text(r'''package org.telegram.ui;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import java.io.InputStream;
+          import java.util.Scanner;
+
+          public class AmizxcActivity extends Activity {
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  String section = getIntent().getStringExtra("section");
+                  String html;
+                  try (InputStream in = getAssets().open("amizxc.html")) {
+                      html = new Scanner(in, "UTF-8").useDelimiter("\\A").next();
+                  } catch (Exception e) {
+                      finish();
+                      return;
+                  }
+                  String open = "<script>const back=popSub;popSub=()=>{back();if(view==='list')location.href='amizxc:close'};"
+                          + "tab='set';view='list';render();sub('" + section + "');$('nav').style.display='none';</script>";
+                  int at = html.lastIndexOf("</body>");
+                  html = html.substring(0, at) + open + html.substring(at);
+
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebChromeClient(new WebChromeClient());
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          if ("amizxc".equals(request.getUrl().getScheme())) finish();
+                          return true;
+                      }
+                  });
+                  web.setFitsSystemWindows(true);
+                  setContentView(web);
+                  web.loadDataWithBaseURL("https://app.amizxc.local/", html, "text/html", "UTF-8", null);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  web.evaluateJavascript("view==='sub'?(popSub(),true):false", done -> {
+                      if (!"true".equals(done)) finish();
+                  });
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (web != null) web.destroy();
+                  super.onDestroy();
+              }
+          }
+          ''')
+
+          sub(src + "AndroidManifest.xml", '<activity\n            android:name="org.telegram.ui.ServicesActivity"',
+              '<activity\n            android:name="org.telegram.ui.AmizxcActivity"\n'
+              '            android:exported="false"\n'
+              '            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"\n'
+              '            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />\n\n'
+              '        <activity\n            android:name="org.telegram.ui.ServicesActivity"')
+
+          settings = src + "java/org/telegram/ui/SettingsActivity.java"
+          rows = [(101, "fun", "Развлечения", "Игры, питомец, задания", "PURPLE", "settings_features"),
+                  (102, "shop", "Магазин огоньков", "Искры и значки", "ORANGE_DEEP", "settings_gift"),
+                  (103, "stats", "Моя активность", "Статистика и достижения", "BLUE", "settings_data"),
+                  (104, "power", "Энергосбережение Amizxc", "Анимации и эффекты разделов", "ORANGE", "settings_power")]
+          anchor = "        items.add(SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top"
+          added = "".join(f'        items.add(SettingCell.Factory.of({i}, IconBackgroundColors.{c}.top, IconBackgroundColors.{c}.bottom, R.drawable.{d}, "{t}", "{s}"));\n'
+                          for i, k, t, s, c, d in rows)
+          sub(settings, anchor, added + anchor)
+          cases = "".join(f'            case {i}:\n                getParentActivity().startActivity(new android.content.Intent(getParentActivity(), AmizxcActivity.class).putExtra("section", "{k}"));\n                break;\n'
+                          for i, k, *rest in rows)
+          code = pathlib.Path(settings).read_text()
+          start = code.index("private void onClick(UItem item")
+          at = code.index("switch (item.id) {\n", start) + len("switch (item.id) {\n")
+          pathlib.Path(settings).write_text(code[:at] + cases + code[at:])
           PY
 
       - uses: gradle/actions/setup-gradle@v4
