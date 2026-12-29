@@ -1,126 +1,627 @@
-name: Amizxc APK
+name: Ogonek APK
 on: workflow_dispatch
+
 jobs:
   apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '22' }
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - name: Web part with Telegram
-        working-directory: amizxc
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Android SDK, NDK, CMake
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Keys, package name, arm64 only
         env:
           API_ID: ${{ secrets.API_ID }}
           API_HASH: ${{ secrets.API_HASH }}
         run: |
-          npm i --no-save telegram@2.26.22 esbuild@0.28.2 esbuild-plugin-polyfill-node@0.3.0
-          mkdir -p www && node build.mjs
-      - name: Android project
+          python3 - <<'PY'
+          import os, re, pathlib
+
+          api_id = os.environ.get("API_ID", "").strip()
+          api_hash = os.environ.get("API_HASH", "").strip()
+          if not api_id.isdigit() or not re.fullmatch(r"[0-9a-f]{32}", api_hash):
+              raise SystemExit("Check the API_ID and API_HASH secrets")
+
+          def patch(path, old, new):
+              p = pathlib.Path(path)
+              text, n = re.subn(old, new, p.read_text(), flags=re.M)
+              if n == 0:
+                  raise SystemExit(f"Nothing to patch in {path}: {old}")
+              p.write_text(text)
+
+          bv = "TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
+          patch(bv, r"APP_ID = \d+;", f"APP_ID = {api_id};")
+          patch(bv, r'APP_HASH = "[0-9a-f]+";', f'APP_HASH = "{api_hash}";')
+          patch(bv, r"SUPPORTS_PASSKEYS = true", "SUPPORTS_PASSKEYS = false")
+          patch(bv, r"SUPPORTS_FPNV = true", "SUPPORTS_FPNV = false")
+
+          # Own package, so it installs next to the official Telegram
+          patch("gradle.properties", r"^APP_PACKAGE=.*$", "APP_PACKAGE=ru.ogonek.messenger")
+          for f in pathlib.Path(".").glob("TMessagesProj*/google-services.json"):
+              patch(f, r'"org\.telegram\.messenger(?=[."])', '"ru.ogonek.messenger')
+
+          patch("TMessagesProj_App/build.gradle",
+                r'abiFilters "armeabi-v7a".*$', 'abiFilters "arm64-v8a"')
+          patch("TMessagesProj/build.gradle",
+                r"^(\s*)minSdk 23$", r'\1minSdk 23\n\1ndk { abiFilters "arm64-v8a" }')
+          PY
+
+      - name: Add services screen
+        env:
+          YOUTUBE_KEY: ${{ secrets.YOUTUBE_KEY }}
         run: |
-          M=apk/app/src/main
-          mkdir -p $M/java/com/amizxc/app $M/res/drawable $M/assets
-          cp amizxc/www/* $M/assets/
-          cat > apk/settings.gradle <<'X'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          include ':app'
-          X
-          cat > apk/app/build.gradle <<'X'
-          plugins { id 'com.android.application' version '8.7.3' }
-          android {
-              namespace 'com.amizxc.app'
-              compileSdk 34
-              defaultConfig { applicationId 'com.amizxc.app'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
-              signingConfigs { debug {
-                  storeFile rootProject.file('../TMessagesProj/config/release.keystore')
-                  storePassword 'android'; keyAlias 'androidkey'; keyPassword 'android' } }
-          }
-          X
-          cat > $M/AndroidManifest.xml <<'X'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <uses-permission android:name="android.permission.INTERNET"/>
-            <uses-permission android:name="android.permission.VIBRATE"/>
-            <application android:label="Amizxc" android:icon="@drawable/icon" android:allowBackup="false">
-              <activity android:name=".MainActivity" android:exported="true"
-                  android:windowSoftInputMode="adjustResize"
-                  android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
-                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-                <intent-filter>
-                  <action android:name="android.intent.action.MAIN"/>
-                  <category android:name="android.intent.category.LAUNCHER"/>
-                </intent-filter>
-              </activity>
-            </application>
-          </manifest>
-          X
-          cat > $M/res/drawable/icon.xml <<'X'
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="48dp" android:height="48dp" android:viewportWidth="100" android:viewportHeight="100">
-            <path android:fillColor="#3B2A8C" android:pathData="M24,0h52q24,0 24,24v52q0,24 -24,24h-52q-24,0 -24,-24v-52q0,-24 24,-24z"/>
-            <path android:fillColor="#FFFFFF" android:pathData="M18,80L43,18h14l8,20l-9,4l-6,-15l-18,53zM35,58h28l4,11h-36zM60,46l9,-4l5,13l-9,3zM68,63l8,-3l4,9l-8,3z"/>
-            <path android:fillColor="#FF9A4D" android:pathData="M72,35l7,-4l3,7l-7,3zM82,49h6v6h-6zM85,65h4v4h-4z"/>
-          </vector>
-          X
-          cat > $M/java/com/amizxc/app/MainActivity.java <<'X'
-          package com.amizxc.app;
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path)
+              t = p.read_text()
+              if t.count(old) < 1:
+                  raise SystemExit(f"Not found in {path}: {old}")
+              p.write_text(t.replace(old, new, 1))
+
+          src = "TMessagesProj/src/main/"
+          pathlib.Path(src + "java/org/telegram/ui/ServicesActivity.java").write_text(r'''package org.telegram.ui;
 
           import android.app.Activity;
+          import android.app.AlertDialog;
           import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.drawable.GradientDrawable;
           import android.os.Bundle;
-          import android.webkit.*;
+          import android.text.Html;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.inputmethod.EditorInfo;
+          import android.webkit.WebView;
+          import android.widget.EditText;
+          import android.widget.HorizontalScrollView;
+          import android.widget.ImageView;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.net.URLEncoder;
+          import java.util.Locale;
+          import java.util.Scanner;
 
-          public class MainActivity extends Activity {
+          public class ServicesActivity extends Activity {
+              private static final String[] CHIPS = {"Все", "Техника", "Спорт", "Музыка", "Игры"};
+              private static final String[] CATEGORIES = {"", "28", "17", "10", "20"};
+              private static final String API = "https://www.googleapis.com/youtube/v3/";
+              private final TextView[] chips = new TextView[CHIPS.length];
+              private SharedPreferences prefs;
+              private LinearLayout player;
+              private LinearLayout list;
+              private ScrollView scroll;
+              private WebView web;
+              private int request;
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              private TextView label(String text, int size, int color) {
+                  TextView t = new TextView(this);
+                  t.setText(text);
+                  t.setTextSize(size);
+                  t.setTextColor(color);
+                  t.setPadding(dp(12), dp(6), dp(12), dp(6));
+                  return t;
+              }
+
+              private TextView pill(String text, View.OnClickListener click) {
+                  TextView t = label(text, 14, 0xffffffff);
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(0xff1c1c1e);
+                  bg.setCornerRadius(dp(18));
+                  t.setBackground(bg);
+                  t.setOnClickListener(click);
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+                  p.setMargins(dp(4), dp(4), dp(4), dp(4));
+                  t.setLayoutParams(p);
+                  return t;
+              }
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  prefs = getSharedPreferences("ogonek_yt", MODE_PRIVATE);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xff000000);
+                  root.setFitsSystemWindows(true);
+
+                  player = new LinearLayout(this);
+                  player.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(player);
+
+                  EditText search = new EditText(this);
+                  search.setHint("🔍  Поиск видео");
+                  search.setSingleLine(true);
+                  search.setTextColor(0xffffffff);
+                  search.setHintTextColor(0xff8b8b8f);
+                  search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+                  search.setOnEditorActionListener((v, action, event) -> {
+                      String q = search.getText().toString().trim();
+                      if (!q.isEmpty()) {
+                          select(-1);
+                          try {
+                              load("search?part=snippet&type=video&videoEmbeddable=true&maxResults=15&q=" + URLEncoder.encode(q, "UTF-8"));
+                          } catch (Exception ignore) {
+                          }
+                      }
+                      return true;
+                  });
+                  root.addView(search);
+
+                  LinearLayout row = new LinearLayout(this);
+                  for (int i = 0; i < CHIPS.length; i++) {
+                      final int index = i;
+                      chips[i] = pill(CHIPS[i], v -> popular(index));
+                      row.addView(chips[i]);
+                  }
+                  row.addView(pill("Ключ", v -> askKey()));
+                  HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+                  chipScroll.addView(row);
+                  root.addView(chipScroll);
+
+                  list = new LinearLayout(this);
+                  list.setOrientation(LinearLayout.VERTICAL);
+                  scroll = new ScrollView(this);
+                  scroll.addView(list);
+                  root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+                  LinearLayout nav = new LinearLayout(this);
+                  String[] names = {"YouTube", "GPT", "Claude", "DeepSeek"};
+                  for (int i = 0; i < names.length; i++) {
+                      final int index = i;
+                      TextView t = label(names[i], 13, i == 0 ? 0xff7b97f7 : 0xff8b8b8f);
+                      t.setGravity(Gravity.CENTER);
+                      t.setPadding(0, dp(14), 0, dp(14));
+                      t.setOnClickListener(v -> {
+                          if (index > 0) startActivity(new Intent(this, AiChatActivity.class).putExtra("ai", index - 1));
+                      });
+                      nav.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+                  }
+                  root.addView(nav);
+                  setContentView(root);
+
+                  if (prefs.getString("key", "__YOUTUBE_KEY__").isEmpty()) askKey();
+                  else popular(0);
+              }
+
+              private void select(int index) {
+                  for (int i = 0; i < chips.length; i++) chips[i].setTextColor(i == index ? 0xff7b97f7 : 0xffffffff);
+              }
+
+              private void popular(int index) {
+                  select(index);
+                  String path = "videos?part=snippet&chart=mostPopular&maxResults=15";
+                  String region = Locale.getDefault().getCountry();
+                  if (region.length() == 2) path += "&regionCode=" + region;
+                  if (index > 0) path += "&videoCategoryId=" + CATEGORIES[index];
+                  load(path);
+              }
+
+              private void askKey() {
+                  EditText key = new EditText(this);
+                  key.setHint("Ключ YouTube Data API v3");
+                  key.setText(prefs.getString("key", "__YOUTUBE_KEY__"));
+                  new AlertDialog.Builder(this).setTitle("YouTube").setView(key)
+                          .setPositiveButton("Сохранить", (d, w) -> {
+                              prefs.edit().putString("key", key.getText().toString().trim()).apply();
+                              popular(0);
+                          })
+                          .setNegativeButton("Отмена", null).show();
+              }
+
+              private void load(String path) {
+                  String key = prefs.getString("key", "__YOUTUBE_KEY__");
+                  if (key.isEmpty()) {
+                      askKey();
+                      return;
+                  }
+                  final int id = ++request;
+                  list.removeAllViews();
+                  list.addView(label("Загрузка…", 14, 0xff8b8b8f));
+                  new Thread(() -> {
+                      JSONArray items = null;
+                      String error = null;
+                      try {
+                          HttpURLConnection c = (HttpURLConnection) new URL(API + path).openConnection();
+                          c.setRequestProperty("x-goog-api-key", key);
+                          c.setConnectTimeout(20000);
+                          c.setReadTimeout(30000);
+                          int code = c.getResponseCode();
+                          InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+                          Scanner s = new Scanner(in, "UTF-8").useDelimiter("\\A");
+                          String raw = s.hasNext() ? s.next() : "";
+                          s.close();
+                          if (code >= 400) error = "Ошибка " + code + ": " + new JSONObject(raw).getJSONObject("error").optString("message");
+                          else items = new JSONObject(raw).getJSONArray("items");
+                      } catch (Exception e) {
+                          error = "Не удалось загрузить: " + e.getMessage();
+                      }
+                      JSONArray found = items;
+                      String err = error;
+                      runOnUiThread(() -> {
+                          if (id != request || isDestroyed()) return;
+                          list.removeAllViews();
+                          scroll.scrollTo(0, 0);
+                          if (err != null) list.addView(label(err, 14, 0xffff8a3d));
+                          else if (found.length() == 0) list.addView(label("Ничего не найдено", 14, 0xff8b8b8f));
+                          else for (int i = 0; i < found.length(); i++) card(found.optJSONObject(i));
+                      });
+                  }).start();
+              }
+
+              private void card(JSONObject item) {
+                  try {
+                      JSONObject snippet = item.getJSONObject("snippet");
+                      Object raw = item.get("id");
+                      String video = raw instanceof JSONObject ? ((JSONObject) raw).getString("videoId") : raw.toString();
+                      String title = Html.fromHtml(snippet.getString("title")).toString();
+                      String thumb = snippet.getJSONObject("thumbnails").getJSONObject("medium").getString("url");
+                      ImageView image = new ImageView(this);
+                      image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                      image.setBackgroundColor(0xff1c1c1e);
+                      int height = getResources().getDisplayMetrics().widthPixels * 9 / 16;
+                      list.addView(image, new LinearLayout.LayoutParams(-1, height));
+                      TextView name = label(title, 16, 0xffffffff);
+                      TextView channel = label(snippet.optString("channelTitle"), 13, 0xff8b8b8f);
+                      list.addView(name);
+                      list.addView(channel);
+                      View.OnClickListener open = v -> play(video, title);
+                      image.setOnClickListener(open);
+                      name.setOnClickListener(open);
+                      new Thread(() -> {
+                          try (InputStream in = new URL(thumb).openStream()) {
+                              Bitmap bitmap = BitmapFactory.decodeStream(in);
+                              runOnUiThread(() -> image.setImageBitmap(bitmap));
+                          } catch (Exception ignore) {
+                          }
+                      }).start();
+                  } catch (Exception ignore) {
+                  }
+              }
+
+              private void play(String video, String title) {
+                  close();
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  String origin = "https://" + getPackageName();
+                  String html = "<body style='margin:0;background:#000'><iframe width='100%' height='100%' frameborder='0'"
+                          + " referrerpolicy='strict-origin-when-cross-origin' allow='autoplay; encrypted-media'"
+                          + " src='https://www.youtube.com/embed/" + video + "?autoplay=1&playsinline=1&fs=0'></iframe></body>";
+                  web.loadDataWithBaseURL(origin, html, "text/html", "UTF-8", null);
+                  player.addView(web, new LinearLayout.LayoutParams(-1, getResources().getDisplayMetrics().widthPixels * 9 / 16));
+                  player.addView(label(title, 14, 0xffffffff));
+                  LinearLayout actions = new LinearLayout(this);
+                  actions.addView(pill("↗ В чат", v -> startActivity(new Intent(this, LaunchActivity.class)
+                          .setAction(Intent.ACTION_SEND).setType("text/plain")
+                          .putExtra(Intent.EXTRA_TEXT, "https://youtu.be/" + video))));
+                  actions.addView(pill("✕ Закрыть", v -> close()));
+                  player.addView(actions);
+              }
+
+              private void close() {
+                  player.removeAllViews();
+                  if (web != null) web.destroy();
+                  web = null;
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  if (web != null) web.onPause();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (web != null) web.onResume();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web != null) close();
+                  else super.onBackPressed();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  close();
+                  super.onDestroy();
+              }
+          }
+          ''')
+
+          sub(src + "AndroidManifest.xml", '<activity\n            android:name="org.telegram.ui.LaunchActivity"',
+              '<activity\n            android:name="org.telegram.ui.ServicesActivity"\n'
+              '            android:exported="false"\n'
+              '            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"\n'
+              '            android:windowSoftInputMode="adjustResize"\n'
+              '            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />\n\n'
+              '        <activity\n            android:name="org.telegram.ui.LaunchActivity"')
+
+          tabs = src + "java/org/telegram/ui/MainTabsActivity.java"
+          sub(tabs, "dp(328 + DialogsActivity.MAIN_TABS_MARGIN * 2)", "dp(400 + DialogsActivity.MAIN_TABS_MARGIN * 2)")
+          sub(tabs, "        checkUi_optionalTabsVisible(false);\n\n        selectTab(",
+          '''        final GlassTabView services = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.LINK, R.string.MainTabsChats);
+                  services.setText("Сервисы");
+                  services.setOnClickListener(v -> context.startActivity(new android.content.Intent(context, ServicesActivity.class)));
+                  tabsView.addTabToIgnoreClick(services);
+                  tabsView.addView(services);
+                  tabsView.setViewVisible(services, true, false);
+                  checkUi_optionalTabsVisible(false);
+
+                  selectTab(''')
+          pathlib.Path(src + "java/org/telegram/ui/AiChatActivity.java").write_text(r'''package org.telegram.ui;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.webkit.CookieManager;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class AiChatActivity extends Activity {
+              private static final String[] NAMES = {"GPT", "Claude", "DeepSeek"};
+              private static final String[] URLS = {"https://chatgpt.com", "https://claude.ai", "https://chat.deepseek.com"};
               private WebView web;
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
+                  int ai = getIntent().getIntExtra("ai", 0);
+                  int pad = (int) (14 * getResources().getDisplayMetrics().density);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xff0b0d14);
+                  root.setFitsSystemWindows(true);
+
+                  LinearLayout top = new LinearLayout(this);
+                  TextView back = new TextView(this);
+                  back.setText("‹ Назад");
+                  back.setTextSize(16);
+                  back.setTextColor(0xff7b97f7);
+                  back.setPadding(pad, pad, pad, pad);
+                  back.setOnClickListener(v -> finish());
+                  TextView title = new TextView(this);
+                  title.setText(NAMES[ai]);
+                  title.setTextSize(18);
+                  title.setTextColor(0xffffffff);
+                  title.setGravity(Gravity.CENTER_VERTICAL);
+                  top.addView(back, new LinearLayout.LayoutParams(-2, -2));
+                  top.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
+                  root.addView(top);
+
                   web = new WebView(this);
                   web.getSettings().setJavaScriptEnabled(true);
                   web.getSettings().setDomStorageEnabled(true);
-                  web.setWebChromeClient(new WebChromeClient());
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
                   web.setWebViewClient(new WebViewClient() {
                       @Override
-                      public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-                          if (!"app.amizxc.local".equals(r.getUrl().getHost())) return null;
-                          String name = r.getUrl().getLastPathSegment();
-                          try {
-                              return new WebResourceResponse(name.endsWith(".js") ? "text/javascript" : "text/html",
-                                      "utf-8", getAssets().open(name));
-                          } catch (Exception e) {
-                              return null;
-                          }
-                      }
-
-                      @Override
-                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                          if ("app.amizxc.local".equals(r.getUrl().getHost())) return false;
-                          try {
-                              startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl()));
-                          } catch (Exception ignored) {
-                          }
-                          return true;
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          return !"https".equals(request.getUrl().getScheme());
                       }
                   });
-                  setContentView(web);
-                  web.loadUrl("https://app.amizxc.local/index.html");
+                  web.loadUrl(URLS[ai]);
+                  root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+                  setContentView(root);
               }
 
               @Override
               public void onBackPressed() {
-                  web.evaluateJavascript("view!=='list'?(view==='sub'?popSub():nav('list'),true):false", done -> {
-                      if (!"true".equals(done)) finish();
-                  });
+                  if (web.canGoBack()) web.goBack();
+                  else super.onBackPressed();
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  web.onPause();
+                  CookieManager.getInstance().flush();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  web.onResume();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  web.destroy();
+                  super.onDestroy();
               }
           }
-          X
+          ''')
+
+          sub(src + "AndroidManifest.xml", '<activity\n            android:name="org.telegram.ui.ServicesActivity"',
+              '<activity\n            android:name="org.telegram.ui.AiChatActivity"\n'
+              '            android:exported="false"\n'
+              '            android:windowSoftInputMode="adjustResize"\n'
+              '            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"\n'
+              '            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />\n\n'
+              '        <activity\n            android:name="org.telegram.ui.ServicesActivity"')
+          import os, re
+          yt = os.environ.get("YOUTUBE_KEY", "").strip()
+          if not re.fullmatch(r"[A-Za-z0-9_\-.]*", yt):
+              raise SystemExit("Check the YOUTUBE_KEY secret")
+          screen = pathlib.Path(src + "java/org/telegram/ui/ServicesActivity.java")
+          screen.write_text(screen.read_text().replace("__YOUTUBE_KEY__", yt))
+
+          strings = pathlib.Path(src + "res/values/strings.xml")
+          text, n = re.subn(r'(<string name="AppName(?:Beta)?">)[^<]*(</string>)', r'\g<1>Amizxc\2', strings.read_text())
+          if n == 0:
+              raise SystemExit("App name not found")
+          strings.write_text(text)
+          pathlib.Path(src + "java/org/telegram/ui/DustView.java").write_text(r'''package org.telegram.ui;
+
+          import android.content.Context;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.os.SystemClock;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import org.telegram.ui.ActionBar.Theme;
+          import java.util.Random;
+
+          public class DustView extends View {
+              private static final int CELL = 10;
+              private final Paint paint = new Paint();
+              private final int background;
+              private final View page;
+              private final float[][] old;
+              private float[][] fresh;
+              private long start;
+
+              private DustView(Context context, View page) {
+                  super(context);
+                  this.page = page;
+                  background = Theme.getColor(Theme.key_windowBackgroundWhite) | 0xff000000;
+                  old = grains(page);
+              }
+
+              // Returns false when the effect cannot run, so the normal animation stays
+              public static boolean play(ViewGroup parent, View page) {
+                  try {
+                      if (android.provider.Settings.Global.getFloat(page.getContext().getContentResolver(),
+                              android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0 || page.getWidth() == 0) return false;
+                      DustView dust = new DustView(page.getContext(), page);
+                      parent.addView(dust, parent.indexOfChild(page) + 1, new ViewGroup.LayoutParams(-1, -1));
+                      dust.start = SystemClock.uptimeMillis();
+                      return true;
+                  } catch (Throwable e) {
+                      return false;
+                  }
+              }
+
+              private float[][] grains(View v) {
+                  Bitmap b = Bitmap.createBitmap(Math.max(1, v.getWidth() / CELL), Math.max(1, v.getHeight() / CELL), Bitmap.Config.ARGB_8888);
+                  Canvas c = new Canvas(b);
+                  c.drawColor(background);
+                  c.scale(1f / CELL, 1f / CELL);
+                  v.draw(c);
+                  Random r = new Random();
+                  float[][] out = new float[b.getWidth() * b.getHeight()][];
+                  int n = 0;
+                  for (int y = 0; y < b.getHeight(); y++) {
+                      for (int x = 0; x < b.getWidth(); x++) {
+                          int color = b.getPixel(x, y);
+                          if (color == background) continue;
+                          out[n++] = new float[]{x * CELL, y * CELL, color, 80 + r.nextFloat() * 300, -40 - r.nextFloat() * 260,
+                                  x * 0.3f / b.getWidth() + r.nextFloat() * 0.15f};
+                      }
+                  }
+                  b.recycle();
+                  return java.util.Arrays.copyOf(out, n);
+              }
+
+              private void draw(Canvas canvas, float[] p, float away) {
+                  float size = CELL * (1 - away * 0.7f);
+                  float x = p[0] + p[3] * away, y = p[1] + p[4] * away;
+                  paint.setColor((int) p[2]);
+                  paint.setAlpha((int) (255 * (1 - away)));
+                  canvas.drawRect(x, y, x + size, y + size, paint);
+              }
+
+              @Override
+              protected void onDraw(Canvas canvas) {
+                  float t = (SystemClock.uptimeMillis() - start) / 1000f;
+                  canvas.drawColor(background);
+                  for (float[] p : old) {
+                      float q = Math.max(0, Math.min(1, (t - p[5]) / 0.6f));
+                      if (q < 1) draw(canvas, p, q * q);
+                  }
+                  if (fresh == null && t > 0.5f) {
+                      try {
+                          fresh = grains(page);
+                      } catch (Throwable e) {
+                          fresh = new float[0][];
+                      }
+                  }
+                  if (fresh != null) {
+                      for (float[] p : fresh) {
+                          float n = Math.max(0, Math.min(1, (t - 0.55f - p[5]) / 0.6f));
+                          if (n > 0) draw(canvas, p, (1 - n) * (1 - n) * (1 - n));
+                      }
+                  }
+                  if (t < 1.65f) {
+                      postInvalidateOnAnimation();
+                  } else {
+                      post(() -> {
+                          if (getParent() != null) ((ViewGroup) getParent()).removeView(this);
+                      });
+                  }
+              }
+
+              @Override
+              public boolean onTouchEvent(MotionEvent event) {
+                  return true;
+              }
+          }
+          ''')
+
+          sub(tabs, "                selectTab(position, true);\n                viewPager.scrollToPosition(position);",
+              "                DustView.play((android.view.ViewGroup) viewPager.getParent(), viewPager);\n"
+              "                selectTab(position, true);\n                viewPager.scrollToPosition(position);")
+
+          pathlib.Path(src + "res/drawable/amizxc_icon.xml").write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp" android:height="48dp" android:viewportWidth="100" android:viewportHeight="100">
+            <path android:fillColor="#3B2A8C" android:pathData="M0,0h100v100h-100z"/>
+            <path android:fillColor="#FFFFFF" android:pathData="M24,74L45,28h10l6,15l-7,3l-4,-11l-14,39zM37,58h22l3,8h-28zM60,49l7,-3l4,10l-7,2zM66,66l6,-2l3,7l-6,2z"/>
+            <path android:fillColor="#FF9A4D" android:pathData="M68,39l6,-3l2,6l-6,2zM76,50h5v5h-5zM78,64h3v3h-3z"/>
+          </vector>
+          ''')
+          icons = 0
+          for manifest in pathlib.Path(".").glob("TMessagesProj*/**/AndroidManifest*.xml"):
+              text, n = re.subn(r'@mipmap/ic_launcher(_sa)?(_round)?"', '@drawable/amizxc_icon"', manifest.read_text())
+              if n:
+                  manifest.write_text(text)
+                  icons += n
+          if icons == 0:
+              raise SystemExit("App icon not found")
+          PY
+
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.10.2' }
-      - run: gradle -p apk :app:assembleDebug
+
+      - name: Build
+        run: bash ./gradlew :TMessagesProj_App:assembleAfatDebug --stacktrace
+
       - uses: actions/upload-artifact@v4
         with:
-          name: amizxc-apk
-          path: apk/app/build/outputs/apk/debug/app-debug.apk
+          name: ogonek-apk
+          path: TMessagesProj_App/build/outputs/apk/afat/debug/app.apk
           retention-days: 1
+          if-no-files-found: error
