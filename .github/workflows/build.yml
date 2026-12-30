@@ -811,6 +811,282 @@ jobs:
           if n == 0:
               raise SystemExit("onResume not found")
           launch.write_text(text)
+          ui = src + "java/org/telegram/ui/"
+          pathlib.Path(ui + "AmizxcStreaks.java").write_text(r'''package org.telegram.ui;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.SharedPreferences;
+          import org.telegram.messenger.*;
+          import org.telegram.tgnet.ConnectionsManager;
+          import org.telegram.tgnet.TLRPC;
+          import java.util.ArrayList;
+          import java.util.Calendar;
+          import java.util.HashSet;
+
+          public class AmizxcStreaks {
+              private static long last;
+
+              private static SharedPreferences prefs() {
+                  return ApplicationLoader.applicationContext.getSharedPreferences("amizxc", 0);
+              }
+
+              private static int day(long millis) {
+                  Calendar c = Calendar.getInstance();
+                  c.setTimeInMillis(millis);
+                  return c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR);
+              }
+
+              // Days in a row on which both people wrote; a day is added back, the next one keeps the fire alive
+              public static int get(int account, long id) {
+                  String key = account + "_" + id;
+                  long updated = prefs().getLong("at_" + key, 0);
+                  long now = System.currentTimeMillis();
+                  if (day(updated) != day(now) && day(updated) != day(now - 86400000L)) return 0;
+                  return prefs().getInt("streak_" + key, 0);
+              }
+
+              public static void refresh() {
+                  long now = System.currentTimeMillis();
+                  if (now - last < 30 * 60 * 1000) return;
+                  last = now;
+                  AndroidUtilities.runOnUIThread(() -> {
+                      int account = UserConfig.selectedAccount;
+                      if (!UserConfig.getInstance(account).isClientActivated()) {
+                          last = 0;
+                          return;
+                      }
+                      int count = 0;
+                      for (TLRPC.Dialog dialog : new ArrayList<>(MessagesController.getInstance(account).getAllDialogs())) {
+                          long id = dialog.id;
+                          TLRPC.User user = DialogObject.isUserDialog(id) ? MessagesController.getInstance(account).getUser(id) : null;
+                          if (user == null || user.bot || user.self || id == 777000) continue;
+                          AndroidUtilities.runOnUIThread(() -> load(account, id), count * 700L);
+                          if (++count == 15) break;
+                      }
+                      if (count == 0) last = 0;
+                  }, 6000);
+              }
+
+              private static void load(int account, long id) {
+                  TLRPC.TL_messages_getHistory request = new TLRPC.TL_messages_getHistory();
+                  request.peer = MessagesController.getInstance(account).getInputPeer(id);
+                  request.limit = 100;
+                  ConnectionsManager.getInstance(account).sendRequest(request, (response, error) -> {
+                      if (!(response instanceof TLRPC.messages_Messages)) return;
+                      HashSet<Integer> mine = new HashSet<>(), theirs = new HashSet<>();
+                      int sent = 0, got = 0;
+                      for (TLRPC.Message m : ((TLRPC.messages_Messages) response).messages) {
+                          if (m.out) {
+                              mine.add(day(m.date * 1000L));
+                              sent++;
+                          } else {
+                              theirs.add(day(m.date * 1000L));
+                              got++;
+                          }
+                      }
+                      Calendar c = Calendar.getInstance();
+                      if (!mine.contains(day(c.getTimeInMillis())) || !theirs.contains(day(c.getTimeInMillis()))) c.add(Calendar.DATE, -1);
+                      int streak = 0;
+                      while (mine.contains(day(c.getTimeInMillis())) && theirs.contains(day(c.getTimeInMillis()))) {
+                          streak++;
+                          c.add(Calendar.DATE, -1);
+                      }
+                      String key = account + "_" + id;
+                      prefs().edit().putInt("streak_" + key, streak)
+                              .putInt("best_" + key, Math.max(streak, prefs().getInt("best_" + key, 0)))
+                              .putInt("sent_" + key, sent).putInt("got_" + key, got)
+                              .putLong("at_" + key, System.currentTimeMillis()).apply();
+                      AndroidUtilities.runOnUIThread(() -> NotificationCenter.getInstance(account)
+                              .postNotificationName(NotificationCenter.dialogsNeedReload));
+                  });
+              }
+
+              public static void show(Activity activity) {
+                  int account = UserConfig.selectedAccount;
+                  StringBuilder text = new StringBuilder();
+                  for (String key : prefs().getAll().keySet()) {
+                      if (!key.startsWith("at_" + account + "_")) continue;
+                      long id = Long.parseLong(key.substring(key.lastIndexOf('_') + 1));
+                      TLRPC.User user = MessagesController.getInstance(account).getUser(id);
+                      if (user == null) continue;
+                      String k = account + "_" + id;
+                      text.append(UserObject.getUserName(user)).append("\n🔥 ").append(get(account, id))
+                              .append("   рекорд ").append(prefs().getInt("best_" + k, 0))
+                              .append("\nваших ").append(prefs().getInt("sent_" + k, 0))
+                              .append(", от друга ").append(prefs().getInt("got_" + k, 0)).append("\n\n");
+                  }
+                  if (text.length() == 0) text.append("Пока считаю. Откройте список чатов и зайдите сюда через минуту.");
+                  else text.append("Считается по последним 100 сообщениям.\nРекорд в 2048: ").append(prefs().getInt("best2048", 0));
+                  new AlertDialog.Builder(activity, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                          .setTitle("Моя активность").setMessage(text).setPositiveButton("Готово", null).show();
+              }
+          }
+          ''')
+
+          pathlib.Path(ui + "AmizxcGameActivity.java").write_text(r'''package org.telegram.ui;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.os.Bundle;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import org.telegram.ui.ActionBar.Theme;
+          import java.util.ArrayList;
+          import java.util.Random;
+
+          public class AmizxcGameActivity extends Activity {
+              private final int[] cells = new int[16];
+              private final Random random = new Random();
+              private int score, best;
+              private View board;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  best = AmizxcFx.prefs(this).getInt("best2048", 0);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setFitsSystemWindows(true);
+                  root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+                  board = new Board();
+                  root.addView(board, new LinearLayout.LayoutParams(-1, 0, 1));
+                  Button send = new Button(this);
+                  send.setText("Отправить другу");
+                  send.setOnClickListener(v -> startActivity(new Intent(this, LaunchActivity.class).setAction(Intent.ACTION_SEND)
+                          .setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Мой результат в 2048: " + score + ". Побьёшь? 🔥")));
+                  Button again = new Button(this);
+                  again.setText("Заново");
+                  again.setOnClickListener(v -> reset());
+                  root.addView(send);
+                  root.addView(again);
+                  setContentView(root);
+                  reset();
+              }
+
+              private void reset() {
+                  java.util.Arrays.fill(cells, 0);
+                  score = 0;
+                  add();
+                  add();
+                  board.invalidate();
+              }
+
+              private void add() {
+                  ArrayList<Integer> free = new ArrayList<>();
+                  for (int i = 0; i < 16; i++) if (cells[i] == 0) free.add(i);
+                  if (!free.isEmpty()) cells[free.get(random.nextInt(free.size()))] = random.nextInt(10) == 0 ? 4 : 2;
+              }
+
+              // direction: 0 left, 1 right, 2 up, 3 down
+              private void move(int direction) {
+                  boolean moved = false;
+                  for (int line = 0; line < 4; line++) {
+                      int[] at = new int[4];
+                      for (int i = 0; i < 4; i++) {
+                          int j = direction % 2 == 0 ? i : 3 - i;
+                          at[i] = direction < 2 ? line * 4 + j : j * 4 + line;
+                      }
+                      int[] out = new int[4];
+                      int n = 0;
+                      boolean merged = false;
+                      for (int i = 0; i < 4; i++) {
+                          int v = cells[at[i]];
+                          if (v == 0) continue;
+                          if (n > 0 && out[n - 1] == v && !merged) {
+                              out[n - 1] = v * 2;
+                              score += v * 2;
+                              merged = true;
+                          } else {
+                              out[n++] = v;
+                              merged = false;
+                          }
+                      }
+                      for (int i = 0; i < 4; i++) {
+                          if (cells[at[i]] != out[i]) moved = true;
+                          cells[at[i]] = out[i];
+                      }
+                  }
+                  if (moved) add();
+                  if (score > best) {
+                      best = score;
+                      AmizxcFx.prefs(this).edit().putInt("best2048", best).apply();
+                  }
+                  board.invalidate();
+              }
+
+              private class Board extends View {
+                  private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private float x, y;
+
+                  Board() {
+                      super(AmizxcGameActivity.this);
+                      paint.setTextAlign(Paint.Align.CENTER);
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      float size = Math.min(getWidth(), getHeight() * 0.85f) * 0.94f, cell = size / 4;
+                      float left = (getWidth() - size) / 2, top = getHeight() - size - cell / 4;
+                      paint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+                      paint.setTextSize(cell / 3.5f);
+                      c.drawText("Счёт " + score + "   Рекорд " + best, getWidth() / 2f, top - cell / 3, paint);
+                      for (int i = 0; i < 16; i++) {
+                          float l = left + (i % 4) * cell, t = top + (i / 4) * cell;
+                          int level = cells[i] == 0 ? 0 : Integer.numberOfTrailingZeros(cells[i]);
+                          paint.setColor(level == 0 ? 0x33888888 : android.graphics.Color.HSVToColor(new float[]{(215 + level * 22) % 360, 0.65f, 0.85f}));
+                          c.drawRoundRect(l + 8, t + 8, l + cell - 8, t + cell - 8, cell / 8, cell / 8, paint);
+                          if (level > 0) {
+                              paint.setColor(0xffffffff);
+                              paint.setTextSize(cell / (cells[i] > 999 ? 3.4f : 2.6f));
+                              c.drawText(String.valueOf(cells[i]), l + cell / 2, t + cell / 2 - (paint.ascent() + paint.descent()) / 2, paint);
+                          }
+                      }
+                  }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent e) {
+                      if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                          x = e.getX();
+                          y = e.getY();
+                      } else if (e.getAction() == MotionEvent.ACTION_UP) {
+                          float dx = e.getX() - x, dy = e.getY() - y;
+                          if (Math.max(Math.abs(dx), Math.abs(dy)) > 40) {
+                              move(Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 0 : 1) : (dy < 0 ? 2 : 3));
+                          }
+                      }
+                      return true;
+                  }
+              }
+          }
+          ''')
+
+          sub(src + "AndroidManifest.xml", '<activity\n            android:name="org.telegram.ui.ServicesActivity"',
+              '<activity\n            android:name="org.telegram.ui.AmizxcGameActivity"\n'
+              '            android:exported="false"\n'
+              '            android:screenOrientation="portrait"\n'
+              '            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />\n\n'
+              '        <activity\n            android:name="org.telegram.ui.ServicesActivity"')
+
+          call = 'getParentActivity().startActivity(new android.content.Intent(getParentActivity(), AmizxcActivity.class).putExtra("section", "%s"));'
+          sub(settings, call % "stats", "AmizxcStreaks.show(getParentActivity());")
+          sub(settings, call % "fun",
+              'new android.app.AlertDialog.Builder(getParentActivity(), android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)\n'
+              '                        .setTitle("Развлечения")\n'
+              '                        .setItems(new String[]{"2048", "Остальное из макета"}, (d, which) -> getParentActivity().startActivity(which == 0\n'
+              '                                ? new android.content.Intent(getParentActivity(), AmizxcGameActivity.class)\n'
+              '                                : new android.content.Intent(getParentActivity(), AmizxcActivity.class).putExtra("section", "fun")))\n'
+              '                        .show();')
+
+          sub(ui + "LaunchActivity.java", "        AmizxcFx.applySnow(this);\n", "        AmizxcFx.applySnow(this);\n        AmizxcStreaks.refresh();\n")
+
+          sub(ui + "Cells/DialogCell.java", "            CharSequence nameStringFinal = nameString;\n",
+              "            int fire = org.telegram.ui.AmizxcStreaks.get(currentAccount, currentDialogId);\n"
+              "            CharSequence nameStringFinal = fire > 0 ? new android.text.SpannableStringBuilder(\"🔥\" + fire + \" \").append(nameString) : nameString;\n")
           PY
 
       - uses: gradle/actions/setup-gradle@v4
