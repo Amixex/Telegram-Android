@@ -1087,6 +1087,97 @@ jobs:
           sub(ui + "Cells/DialogCell.java", "            CharSequence nameStringFinal = nameString;\n",
               "            int fire = org.telegram.ui.AmizxcStreaks.get(currentAccount, currentDialogId);\n"
               "            CharSequence nameStringFinal = fire > 0 ? new android.text.SpannableStringBuilder(\"🔥\" + fire + \" \").append(nameString) : nameString;\n")
+          streaks = ui + "AmizxcStreaks.java"
+          sub(streaks, "    public static void refresh() {", r'''    // Lit flame: both wrote today. Hourglass: the streak goes out unless both write today
+              public static String label(int account, long id) {
+                  int n = get(account, id);
+                  if (n == 0) return "";
+                  boolean lit = prefs().getInt("today_" + account + "_" + id, 0) == day(System.currentTimeMillis());
+                  return (lit ? (n >= 100 ? "💯" : "🔥") : "⌛") + n + " ";
+              }
+
+              public static void refresh() {''')
+          sub(streaks, "            int streak = 0;\n", '''            boolean today = mine.contains(day(System.currentTimeMillis())) && theirs.contains(day(System.currentTimeMillis()));
+                      prefs().edit().putInt("today_" + account + "_" + id, today ? day(System.currentTimeMillis()) : 0).apply();
+                      int streak = 0;
+          ''')
+          cell = ui + "Cells/DialogCell.java"
+          sub(cell, "int fire = org.telegram.ui.AmizxcStreaks.get(currentAccount, currentDialogId);", "String fire = org.telegram.ui.AmizxcStreaks.label(currentAccount, currentDialogId);")
+          sub(cell, 'fire > 0 ? new android.text.SpannableStringBuilder("🔥" + fire + " ")', '!fire.isEmpty() ? new android.text.SpannableStringBuilder(fire)')
+
+          pathlib.Path(ui + "AmizxcMenuActivity.java").write_text(r'''package org.telegram.ui;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          public class AmizxcMenuActivity extends Activity {
+              private LinearLayout list;
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              private void card(String title, String note, int from, int to, Runnable action) {
+                  TextView t = new TextView(this);
+                  android.text.SpannableString s = new android.text.SpannableString(title + "\n" + note);
+                  s.setSpan(new android.text.style.RelativeSizeSpan(0.65f), title.length(), s.length(), 0);
+                  t.setText(s);
+                  t.setTextSize(23);
+                  t.setTextColor(0xffffffff);
+                  t.setPadding(dp(20), dp(20), dp(20), dp(20));
+                  GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{from, to});
+                  bg.setCornerRadius(dp(24));
+                  t.setBackground(bg);
+                  t.setOnClickListener(v -> action.run());
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+                  p.setMargins(dp(14), dp(7), dp(14), dp(7));
+                  list.addView(t, p);
+              }
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  list = new LinearLayout(this);
+                  list.setOrientation(LinearLayout.VERTICAL);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setBackgroundColor(0xff0b0d14);
+                  scroll.setFitsSystemWindows(true);
+                  scroll.addView(list);
+                  setContentView(scroll);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  int best = AmizxcFx.prefs(this).getInt("best2048", 0);
+                  list.removeAllViews();
+                  card("🎮 Игры", "Играйте и бросайте вызов друзьям", 0xff14102e, 0xff14102e, () -> {});
+                  card("🔢 2048", "Ваш рекорд: " + best, 0xff6d4aff, 0xff3a1f9e,
+                          () -> startActivity(new Intent(this, AmizxcGameActivity.class)));
+                  card("⚔️ Бросить вызов", "Отправить рекорд 2048 другу", 0xffff7a3d, 0xffd9467a,
+                          () -> startActivity(new Intent(this, LaunchActivity.class).setAction(Intent.ACTION_SEND).setType("text/plain")
+                                  .putExtra(Intent.EXTRA_TEXT, "⚔️ Вызов в 2048! Мой рекорд: " + best + ". Побьёшь?")));
+                  card("🕹 Остальные игры", "Из вашего макета, играть одному", 0xff1f8f6a, 0xff14606e,
+                          () -> startActivity(new Intent(this, AmizxcActivity.class).putExtra("section", "fun")));
+              }
+          }
+          ''')
+
+          sub(src + "AndroidManifest.xml", '<activity\n            android:name="org.telegram.ui.ServicesActivity"',
+              '<activity\n            android:name="org.telegram.ui.AmizxcMenuActivity"\n'
+              '            android:exported="false"\n'
+              '            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />\n\n'
+              '        <activity\n            android:name="org.telegram.ui.ServicesActivity"')
+
+          code = pathlib.Path(settings).read_text()
+          a = code.index('new android.app.AlertDialog.Builder(getParentActivity(), android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)\n                        .setTitle("Развлечения")')
+          b = code.index(".show();", a) + len(".show();")
+          pathlib.Path(settings).write_text(code[:a] + "getParentActivity().startActivity(new android.content.Intent(getParentActivity(), AmizxcMenuActivity.class));" + code[b:])
           PY
 
       - uses: gradle/actions/setup-gradle@v4
